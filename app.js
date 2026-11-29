@@ -1565,41 +1565,93 @@ function Predictor() {
             n(D), window.scrollTo({ top: 0, behavior: "smooth" });
         } }));
 }
-// ข้อความแชร์ "เลขที่ตรงกันในหลายสูตร" (จัดกลุ่มตามจำนวนสูตรที่ตรง)
-function overlapShareText(r, count, mode, date) {
-    const g = new Map();
-    r.forEach(([n, v]) => { const k = v.length; g.has(k) || g.set(k, []); g.get(k).push(padM(n, mode)); });
-    const lines = [...g.entries()].sort((a, b) => b[0] - a[0]).map(([k, ns]) => `ตรง ${k} สูตร: ${ns.join(" · ")}`);
-    return `🔁 เลขที่ตรงกันในหลายสูตร · ${modeLabel(mode)} · งวด ${fmtDate(date)}\n(เทียบ ${count} ชุดแรกของแต่ละสูตร)\n` + lines.join("\n");
+// ===== เลขที่ตรงกันในหลายสูตร: ให้คะแนนตามอันดับ + นับเป็นกลุ่มสูตร (สูตรที่คิดคล้ายกันนับเป็นเสียงเดียว) =====
+const OV_GROUPS = [
+    { id: "freq", name: "ความถี่", color: "#ff5ce1", ids: ["freq", "hybrid", "momentum", "ensemble"] },
+    { id: "pattern", name: "รูปแบบเลข", color: "#5ff6ff", ids: ["mirror", "rood", "sumdigit"] },
+    { id: "time", name: "จังหวะเวลา", color: "#86efac", ids: ["weekday", "overdue", "markov"] },
+    { id: "tips", name: "สำนักดัง", color: "#fde68a", ids: ["tips"] }
+];
+const ovGroupOf = id => OV_GROUPS.find(g => g.ids.includes(id)) || { id: "other", name: "อื่น ๆ", color: "#d4d4d8", ids: [] };
+const OV_TIER = [null, { k: 1, icon: "⚪", name: "ทั่วไป", color: "#a1a1aa", bd: "rgba(161,161,170,.35)", bg: "rgba(39,39,42,.5)" }, { k: 2, icon: "✅", name: "รอง", color: "#5ff6ff", bd: "rgba(0,229,255,.45)", bg: "rgba(0,229,255,.07)" }, { k: 3, icon: "🔥", name: "เน้น", color: "#ff8ae8", bd: "rgba(255,0,200,.6)", bg: "rgba(255,0,200,.1)" }];
+function overlapShareText(rows, count, mode, date) {
+    const fmt = l => l.map(r => padM(r.n, mode)).join(" · ");
+    const hot = rows.filter(r => r.tier === 3), mid = rows.filter(r => r.tier === 2), low = rows.filter(r => r.tier === 1);
+    return `🔁 เลขที่ตรงกันในหลายสูตร · ${modeLabel(mode)} · งวด ${fmtDate(date)}\n(เทียบ ${count} ชุดแรกของแต่ละสูตร · จัดระดับตามกลุ่มสูตร)` +
+        (hot.length ? `\n🔥 เน้น: ${fmt(hot)}` : "") + (mid.length ? `\n✅ รอง: ${fmt(mid)}` : "") + (low.length ? `\n⚪ ทั่วไป: ${fmt(low)}` : "");
 }
 function OverlapCard({ count: e, mode: t = "2", L3: a }) {
     const n = useDraws();
     const s = useNextDraw();
-    const i = useTips();
-    const l = i && i.draws ? i.draws[keyOf(s)] : null;
-    const o = l ? tipsPredict(l, e, t) : null;
-    const d = o && o.pairs.length ? o : null;
-    const p = N => t === "2" ? predict(N, n, s, e) : predict3(N, n, s, e, t, a);
-    const c = N => t === "tod" ? todKey(N) : N;
-    const g = [...FORMULAS.filter(N => N.id !== "ensemble"), ...d ? [TIPS_META] : []];
-    const r = useMemo(() => {
-        const N = new Map;
-        const M = new Map;
-        return g.forEach(v => (v.id === "tips" ? d : p(v.id)).pairs.forEach(F => {
-            const R = c(F.n);
-            M.has(R) || M.set(R, F.n), N.has(R) || N.set(R, []), N.get(R).includes(v) || N.get(R).push(v);
-        })), [...N.entries()].map(([v, F]) => [M.get(v), F]).filter(([, v]) => v.length >= 2).sort((v, F) => F[1].length - v[1].length || v[0] - F[0]);
-    }, [n, s, e, l, t, a]);
-    const [u, x] = useState(!1);
-    useEffect(() => x(!1), [e]);
-    const f = u ? r : r.slice(0, 8);
-    const [h, k] = useStore(journalStore);
+    const tipsAll = useTips();
+    const tipsDay = tipsAll && tipsAll.draws ? tipsAll.draws[keyOf(s)] : null;
+    const tp = tipsDay ? tipsPredict(tipsDay, e, t) : null;
+    const tipsRes = tp && tp.pairs.length ? tp : null;
+    const keyOfN = N => t === "tod" ? todKey(N) : N;
+    const fs = [...FORMULAS.filter(f => f.id !== "ensemble" && f.id !== "random"), ...(tipsRes ? [TIPS_META] : [])];
+    const rows = useMemo(() => {
+        const M = new Map();
+        fs.forEach(f => {
+            let res = null;
+            try { res = f.id === "tips" ? tipsRes : t === "2" ? predict(f.id, n, s, e) : predict3(f.id, n, s, e, t, a); } catch (er) { res = null; }
+            if (!res) return;
+            const g = ovGroupOf(f.id);
+            res.pairs.slice(0, e).forEach((p, idx) => {
+                const K = keyOfN(p.n);
+                if (!M.has(K)) M.set(K, { n: p.n, formulas: [], groups: {} });
+                const o = M.get(K);
+                if (o.formulas.some(x => x.id === f.id)) return;
+                const pts = (e - idx) / e * 10;
+                o.formulas.push({ id: f.id, name: f.name, rank: idx + 1, g: g.id });
+                o.groups[g.id] = o.groups[g.id] ? { best: Math.max(o.groups[g.id].best, pts), extra: o.groups[g.id].extra + 1 } : { best: pts, extra: 0 };
+            });
+        });
+        const hotCap = Math.ceil(e / 3);
+        let hot = 0;
+        return [...M.values()].map(o => {
+            const gids = Object.keys(o.groups);
+            const score = gids.reduce((acc, k) => acc + o.groups[k].best + 0.5 * o.groups[k].extra, 0);
+            return { ...o, gids, nG: gids.length, score: Math.round(score * 10) / 10 };
+        }).sort((x, y) => y.nG - x.nG || y.score - x.score || x.n - y.n)
+          .map(o => ({ ...o, tier: o.nG >= 3 && hot++ < hotCap ? 3 : o.nG >= 2 ? 2 : 1 }));
+    }, [n, s, e, tipsDay, t, a]);
+    const [all, setAll] = useState(false);
+    const [openN, setOpenN] = useState(null);
+    useEffect(() => { setAll(false); setOpenN(null); }, [e, t]);
+    const cnt = k => rows.filter(r => r.tier === k).length;
+    const strong = rows.filter(r => r.tier >= 2);
+    const shown = all ? rows : (strong.length ? strong : rows.slice(0, 8));
+    const [jr, setJr] = useStore(journalStore);
     const T = keyOf(s);
     const y = `${T}-overlap-${e}${t === "2" ? "" : "-" + t}`;
-    const S = r.map(([N]) => N);
-    const m = h.some(N => N.id === y && N.pairs.join() === S.join());
-    const z = () => k([{ id: y, at: Date.now(), target: T, formula: "overlap", count: e, mode: t, pairs: S, digits: [], votes: Object.fromEntries(r.map(([N, M]) => [N, M.length])), voters: Object.fromEntries(r.map(([N, M]) => [N, M.map(v => v.id)])) }, ...h.filter(N => N.id !== y)].slice(0, 200));
-    return React.createElement("div", { className: "glass rounded-2xl p-4 fade-in", style: { boxShadow: "0 0 0 1px rgba(255,214,0,.2), 0 0 26px rgba(255,214,0,.06)" } }, React.createElement(SectionTitle, { icon: "Merge", className: "text-yellow-200" }, "เลขที่ตรงกันในหลายสูตร"), React.createElement("p", { className: "text-[12px] text-zinc-500 -mt-1 mb-3" }, "เทียบเลข", modeLabel(t), " ", e, " ชุดแรกของทั้ง ", g.length, " สูตร", d ? " (รวมเลขเด็ดสำนักดัง)" : "", " สำหรับงวด ", fmtDate(s), t === "tod" ? " · นับชุดเลขเดียวกันที่สลับตำแหน่งเป็นเลขเดียว" : ""), r.length === 0 ? React.createElement("p", { className: "text-[12.5px] text-zinc-400" }, "ไม่มีเลขที่ตรงกันเลยใน ", e, " ชุดแรกของแต่ละสูตร", e < 10 ? " ลองเลือกจำนวนชุดเพิ่มเป็น 5 หรือ 10 ชุดด้านบน" : "") : React.createElement("div", { className: "space-y-2" }, f.map(([N, M]) => React.createElement("div", { key: N, className: "flex items-start gap-3 rounded-xl bg-zinc-900/60 border border-zinc-800 px-3 py-2.5" }, React.createElement("div", { className: "flex flex-col items-center gap-1.5 shrink-0" }, React.createElement("span", { className: `digi font-black text-white w-12 text-center ${t === "2" ? "text-2xl" : "text-xl"}`, style: { textShadow: "0 0 8px rgba(255,214,0,.9), 0 0 18px rgba(255,170,0,.6)" } }, padM(N, t)), t === "2" && React.createElement(FavStar, { n: N, small: !0 })), React.createElement("div", { className: "flex-1 min-w-0" }, React.createElement("p", { className: "text-[12.5px] text-yellow-100 font-medium" }, "ตรงกัน ", M.length, " สูตร"), React.createElement("div", { className: "flex flex-wrap gap-1 mt-1.5" }, M.map(v => React.createElement("span", { key: v.id, className: `text-[10.5px] px-2 py-0.5 rounded-full border ${v.id === "random" ? "border-zinc-600 text-zinc-400" : v.id === "tips" ? "border-amber-400/60 text-amber-100 bg-amber-500/15" : "border-fuchsia-400/40 text-fuchsia-100 bg-fuchsia-500/10"}` }, v.id === "tips" && "📰 ", v.name))))))), r.length > 8 && React.createElement("button", { onClick: () => x(!u), className: "mt-2 w-full rounded-xl py-2 text-[12.5px] text-yellow-100 border border-yellow-300/30 bg-yellow-300/5" }, u ? "ย่อรายการ" : `ดูทั้งหมด (${r.length} เลข)`), r.length > 0 && React.createElement(ShareBar, { text: () => overlapShareText(r, e, t, s), className: "mt-3" }), r.length > 0 && React.createElement("button", { onClick: z, disabled: m, className: `mt-2 w-full flex items-center justify-center gap-2 rounded-xl py-3 text-[13.5px] border transition ${m ? "border-emerald-400/40 text-emerald-200 bg-emerald-400/5" : "border-violet-400/50 text-violet-100 bg-violet-500/10 active:scale-[.98]"}` }, React.createElement(Icon, { name: m ? "CheckCircle2" : "BookOpen", size: 17 }), m ? 'บันทึกแล้ว · ดูผลได้ในแท็บ "ของฉัน"' : `บันทึกเลขที่ตรงกันทั้ง ${r.length} เลข ไว้ตรวจภายหลัง`), React.createElement("p", { className: "text-[11px] text-zinc-500 mt-3" }, "หลายสูตรใช้ข้อมูลชุดเดียวกันจึงมักเลือกเลขคล้ายกัน เลขที่ตรงกันหลายสูตรไม่ได้มีโอกาสออกมากกว่าเลขอื่น"));
+    const S = (strong.length ? strong : rows.slice(0, 8)).map(r => r.n);
+    const saved = jr.some(N => N.id === y && N.pairs.join() === S.join());
+    const save = () => setJr([{ id: y, at: Date.now(), target: T, formula: "overlap", count: e, mode: t, pairs: S, digits: [], votes: Object.fromEntries(rows.filter(r => S.includes(r.n)).map(r => [r.n, r.nG])), voters: Object.fromEntries(rows.filter(r => S.includes(r.n)).map(r => [r.n, r.formulas.map(f => f.id)])) }, ...jr.filter(N => N.id !== y)].slice(0, 200));
+    const nGroups = OV_GROUPS.filter(g => g.id !== "tips" || tipsRes).length;
+    const pill = (tierK, extra) => { const T2 = OV_TIER[tierK]; return React.createElement("span", { className: "text-[11.5px] rounded-full px-2 py-0.5 border", style: { color: T2.color, borderColor: T2.bd, background: T2.bg } }, T2.icon, " ", T2.name, extra != null ? ` ${extra}` : ""); };
+    const row = r => {
+        const T2 = OV_TIER[r.tier], isOpen = openN === r.n;
+        return React.createElement("button", { key: r.n, onClick: () => setOpenN(isOpen ? null : r.n), className: "w-full text-left rounded-xl border px-3 py-2.5", style: { borderColor: T2.bd, background: T2.bg } },
+            React.createElement("div", { className: "flex items-center gap-3" },
+                React.createElement("span", { className: "digi text-[26px] font-black leading-none", style: { color: T2.color, minWidth: t === "2" ? 46 : 64, textShadow: r.tier === 3 ? "0 0 12px rgba(255,0,200,.6)" : "none" } }, padM(r.n, t)),
+                React.createElement("div", { className: "flex-1 min-w-0" },
+                    React.createElement("div", { className: "flex items-center gap-1.5 flex-wrap" }, pill(r.tier), React.createElement("span", { className: "text-[12px] text-zinc-400" }, "ตรง ", r.nG, "/", nGroups, " กลุ่ม · คะแนน ", r.score)),
+                    React.createElement("div", { className: "flex gap-1 flex-wrap mt-1" }, r.gids.map(gid => { const g = OV_GROUPS.find(x => x.id === gid) || ovGroupOf(gid); return React.createElement("span", { key: gid, className: "text-[11px] rounded-md px-1.5 py-0.5", style: { color: g.color, background: "rgba(255,255,255,.05)", border: `1px solid ${g.color}55` } }, g.name); }))),
+                React.createElement("span", { className: "text-zinc-500 text-[12px]" }, isOpen ? "▴" : "▾")),
+            isOpen && React.createElement("div", { className: "mt-2 pt-2 border-t border-zinc-800 flex flex-wrap gap-1.5" }, r.formulas.sort((x, y2) => x.rank - y2.rank).map(f => React.createElement("span", { key: f.id, className: "text-[11.5px] rounded-full px-2 py-0.5 border border-violet-400/40 text-violet-100 bg-violet-500/10" }, f.name, " · อันดับ ", f.rank))));
+    };
+    return React.createElement("div", { className: "glass rounded-2xl p-4 fade-in", style: { boxShadow: "0 0 0 1px rgba(255,214,0,.2), 0 0 26px rgba(255,214,0,.06)" } },
+        React.createElement(SectionTitle, { icon: "Merge", className: "text-yellow-200" }, "เลขที่ตรงกันในหลายสูตร"),
+        React.createElement("p", { className: "text-[12px] text-zinc-500 -mt-1 mb-2 leading-snug" }, "รวมเลข", modeLabel(t), " ", e, " ชุดแรกจาก ", fs.length, " สูตร", tipsRes ? " (รวมสำนักดัง)" : "", " งวด ", fmtDate(s), " · สูตรที่คิดคล้ายกันนับเป็นกลุ่มเดียว แล้วให้คะแนนตามอันดับ", t === "tod" ? " · เลขสลับตำแหน่งนับเป็นเลขเดียว" : ""),
+        rows.length === 0 ? React.createElement("p", { className: "text-[12.5px] text-zinc-400" }, "ยังไม่มีข้อมูลพอสำหรับเทียบ") :
+        React.createElement("div", null,
+            React.createElement("div", { className: "flex flex-wrap gap-1.5 mb-3" }, pill(3, cnt(3)), pill(2, cnt(2)), pill(1, cnt(1))),
+            React.createElement("div", { className: "space-y-1.5" }, shown.map(row)),
+            rows.length > shown.length || all ? React.createElement("button", { onClick: () => setAll(!all), className: "w-full mt-2 rounded-xl py-2 text-[12.5px] border border-zinc-800 text-zinc-300 active:bg-zinc-800" }, all ? "ย่อ · แสดงเฉพาะ 🔥 เน้น และ ✅ รอง" : `ดูทุกเลข (${rows.length} ตัว)`) : null,
+            React.createElement("p", { className: "text-[11.5px] text-zinc-500 mt-2 leading-snug" }, "🔥 เน้น = ได้รับเลือกจาก 3 กลุ่มขึ้นไปและคะแนนสูงสุด (ไม่เกิน ", Math.ceil(e / 3), " ตัว) · ✅ รอง = 2 กลุ่มขึ้นไป · ⚪ ทั่วไป = กลุ่มเดียว · แตะเลขเพื่อดูว่าสูตรไหนเลือกและอันดับเท่าไหร่"),
+            React.createElement(ShareBar, { text: () => overlapShareText(rows, e, t, s), className: "mt-3" }),
+            React.createElement("button", { onClick: save, disabled: saved, className: `mt-2 w-full flex items-center justify-center gap-2 rounded-xl py-3 text-[13.5px] border transition ${saved ? "border-emerald-400/40 text-emerald-200 bg-emerald-400/5" : "border-violet-400/50 text-violet-100 bg-violet-500/10 active:scale-[.98]"}` }, React.createElement(Icon, { name: saved ? "CheckCircle2" : "BookOpen", size: 17 }), saved ? 'บันทึกแล้ว · ดูผลได้ในแท็บ "ของฉัน"' : `บันทึกเลข 🔥 เน้น + ✅ รอง (${S.length} เลข) ไว้ตรวจภายหลัง`),
+            React.createElement("p", { className: "text-[11px] text-zinc-500 mt-3" }, "เลขที่หลายกลุ่มเห็นตรงกันไม่ได้มีโอกาสออกมากกว่าเลขอื่น ทุกชุดเลขที่จำนวนเท่ากันมีโอกาสเท่ากัน")));
 }
 function FormulaLeaderboard({ count: e, current: t, onPick: a, mode: n = "2", L3: s }) {
     const i = useDraws();
