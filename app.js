@@ -517,6 +517,63 @@ function perfLucky(hist, date) {
     const pick = mode => perfRows(hist, date, 20, mode, null).rows.slice(0, 20).map(r => r.n);
     return { set: pick("2"), set3: pick("top3") };
 }
+const OV_GROUPS = [
+    { id: "freq", name: "ความถี่", color: "#ff5ce1", ids: ["freq", "hybrid", "momentum", "ensemble"] },
+    { id: "pattern", name: "รูปแบบเลข", color: "#5ff6ff", ids: ["mirror", "rood", "sumdigit"] },
+    { id: "time", name: "จังหวะเวลา", color: "#86efac", ids: ["weekday", "overdue", "markov"] },
+    { id: "tips", name: "สำนักดัง", color: "#fde68a", ids: ["tips"] }
+];
+const ovGroupOf = id => OV_GROUPS.find(g => g.ids.includes(id)) || { id: "other", name: "อื่น ๆ", color: "#d4d4d8", ids: [] };
+// ===== เลขที่ตรงกันในหลายสูตร (ตัวคำนวณ ใช้ทั้งการ์ดในแอปและสคริปต์ล็อก) + เลขคัดจาก 2 วิธี =====
+function ovRows(n, s, e, t, a, tipsRes, tipsMeta) {
+    const keyOfN = N => t === "tod" ? todKey(N) : N;
+    const fs = [...FORMULAS.filter(f => f.id !== "ensemble" && f.id !== "random"), ...(tipsRes && tipsMeta ? [tipsMeta] : [])];
+    const M = new Map();
+    fs.forEach(f => {
+        let res = null;
+        try { res = f.id === "tips" ? tipsRes : t === "2" ? predict(f.id, n, s, e) : predict3(f.id, n, s, e, t, a); } catch (er) { res = null; }
+        if (!res) return;
+        const g = ovGroupOf(f.id);
+        res.pairs.slice(0, e).forEach((p, idx) => {
+            const K = keyOfN(p.n);
+            if (!M.has(K)) M.set(K, { n: p.n, formulas: [], groups: {} });
+            const o = M.get(K);
+            if (o.formulas.some(x => x.id === f.id)) return;
+            const pts = (e - idx) / e * 10;
+            o.formulas.push({ id: f.id, name: f.name, rank: idx + 1, g: g.id });
+            o.groups[g.id] = o.groups[g.id] ? { best: Math.max(o.groups[g.id].best, pts), extra: o.groups[g.id].extra + 1 } : { best: pts, extra: 0 };
+        });
+    });
+    const hotCap = Math.ceil(e / 3);
+    let hot = 0;
+    return [...M.values()].map(o => {
+        const gids = Object.keys(o.groups);
+        const score = gids.reduce((acc, k) => acc + o.groups[k].best + 0.5 * o.groups[k].extra, 0);
+        return { ...o, gids, nG: gids.length, score: Math.round(score * 10) / 10 };
+    }).sort((x, y) => y.nG - x.nG || y.score - x.score || x.n - y.n)
+      .map(o => ({ ...o, tier: o.nG >= 3 && hot++ < hotCap ? 3 : o.nG >= 2 ? 2 : 1 }));
+}
+// 💎 = 🔥 ทั้งคู่ หรือ 🔥 ฝั่งหนึ่ง + ✅ อีกฝั่ง · ⭐ = ✅ ทั้งคู่ · ไม่รวมสำนักดัง (ล็อกล่วงหน้าไม่ได้)
+function comboRows(hist, date, n, mode, L3) {
+    const kOf = N => mode === "tod" ? todKey(N) : N;
+    const ov = ovRows(hist, date, n, mode, L3, null, null);
+    const pf = perfRows(hist, date, n, mode, L3).rows;
+    const mo = Math.max(1e-9, ...ov.map(r => r.score)), mp = Math.max(1e-9, ...pf.map(r => r.raw));
+    const M = new Map();
+    ov.forEach(r => M.set(kOf(r.n), { n: r.n, ov: r, pf: null }));
+    pf.forEach(r => { const K = kOf(r.n); if (M.has(K)) M.get(K).pf = r; else M.set(K, { n: r.n, ov: null, pf: r }); });
+    return [...M.values()].map(o => {
+        const A = o.ov ? o.ov.tier : 0, B = o.pf ? o.pf.tier : 0;
+        const lv = (A === 3 && B >= 2) || (B === 3 && A >= 2) ? 2 : A >= 2 && B >= 2 ? 1 : 0;
+        const raw = (o.ov ? o.ov.score / mo : 0) + (o.pf ? o.pf.raw / mp : 0);
+        return { ...o, ovT: A, pfT: B, lv, raw, sc: Math.round(raw * 50) };
+    }).sort((x, y) => y.lv - x.lv || y.raw - x.raw || x.n - y.n);
+}
+function comboLucky(hist, date) {
+    const pick = mode => { const r = comboRows(hist, date, 20, mode, null).slice(0, 20); return { s: r.map(x => x.n), k: r.filter(x => x.lv > 0).length }; };
+    const a = pick("2"), b = pick("top3");
+    return { set: a.s, set3: b.s, k: a.k, k3: b.k };
+}
 const Credit = () => React.createElement("div", { className: "flex flex-col items-center pt-7 pb-1 select-none" }, React.createElement("div", { className: "h-px w-24 mb-3", style: { background: "linear-gradient(90deg,transparent,#ff00c8,#00e5ff,transparent)", boxShadow: "0 0 8px #ff00c8" } }), React.createElement("p", { className: "digi text-[10px] tracking-[0.35em] uppercase text-zinc-500" }, APP_CREDIT.label), React.createElement("p", { className: "digi font-black text-[17px] tracking-[0.18em] rgb-text mt-1", style: { filter: "drop-shadow(0 0 6px rgba(255,0,200,.55)) drop-shadow(0 0 12px rgba(0,229,255,.35))" } }, APP_CREDIT.name));
 const Disclaimer = () => {
     const e = useDraws();
@@ -532,7 +589,7 @@ const luckySrcStore = createStore("numoralhanoi.luckySrc.v1", "mix");
 const LUCKY_TARGETS = [{ id: "bottom", label: "2 ตัวล่าง" }, { id: "top", label: "2 ตัวบน" }, { id: "either", label: "บนหรือล่าง" }, { id: "top3", label: "3 ตัวบน" }];
 const luckyPick = (hist, date) => ({ set: predict("ensemble", hist, date, 20).pairs.map(p => p.n), set3: predict3("ensemble", hist, date, 20, "top3", null).pairs.map(p => p.n) });
 const luckyTop3 = d => +String(d.first).replace(/\D/g, "").slice(-3);
-const luckySetOf = (p, t, src) => { const q = src === "perf" ? p && p.perf : p; return !q ? [] : t === "top3" ? (q.set3 || []) : (q.set || []); };
+const luckySetOf = (p, t, src) => { const q = src === "perf" ? p && p.perf : src === "combo" ? p && p.combo : p; return !q ? [] : t === "top3" ? (q.set3 || []) : (q.set || []); };
 const luckyHit = (set, d, t, k) => {
     const s = set.slice(0, k);
     if (t === "top3") return s.includes(luckyTop3(d));
@@ -546,8 +603,8 @@ const luckyTime = iso => {
 async function loadLuckyPicks() {
     const j = await fetchJSON(`./data/picks.json?t=${Date.now()}`);
     if (!j || !Array.isArray(j.picks)) throw new Error("bad picks file");
-    const picks = j.picks.filter(p => p && /^\d{8}$/.test(p.d) && Array.isArray(p.set) && p.set.length === 20).map(p => ({ d: p.d, set: p.set.map(Number), set3: Array.isArray(p.set3) && p.set3.length === 20 ? p.set3.map(Number) : null, at: p.at, base: p.base, perf: p.perf && Array.isArray(p.perf.set) && p.perf.set.length === 20 ? { set: p.perf.set.map(Number), set3: Array.isArray(p.perf.set3) && p.perf.set3.length === 20 ? p.perf.set3.map(Number) : null, at: p.perf.at, base: p.perf.base } : null }));
-    const v = { since: j.since || (picks[0] && picks[0].d) || null, perfSince: j.perfSince || null, picks };
+    const picks = j.picks.filter(p => p && /^\d{8}$/.test(p.d) && Array.isArray(p.set) && p.set.length === 20).map(p => ({ d: p.d, set: p.set.map(Number), set3: Array.isArray(p.set3) && p.set3.length === 20 ? p.set3.map(Number) : null, at: p.at, base: p.base, perf: p.perf && Array.isArray(p.perf.set) && p.perf.set.length === 20 ? { set: p.perf.set.map(Number), set3: Array.isArray(p.perf.set3) && p.perf.set3.length === 20 ? p.perf.set3.map(Number) : null, at: p.perf.at, base: p.perf.base } : null, combo: p.combo && Array.isArray(p.combo.set) && p.combo.set.length === 20 ? { set: p.combo.set.map(Number), set3: Array.isArray(p.combo.set3) && p.combo.set3.length === 20 ? p.combo.set3.map(Number) : null, k: +p.combo.k || 0, k3: +p.combo.k3 || 0, at: p.combo.at, base: p.combo.base } : null }));
+    const v = { since: j.since || (picks[0] && picks[0].d) || null, perfSince: j.perfSince || null, comboSince: j.comboSince || null, picks };
     luckyPicksStore.set(v);
     return v;
 }
@@ -701,21 +758,21 @@ function LuckySetsCard() {
     const picks = data ? data.picks : [];
     const locked = picks.find(p => p.d === nk);
     const preview = useMemo(() => locked ? null : luckyPick(draws, next), [locked ? 1 : 0, latestKey, nk]);
-    const lk = src === "perf" ? (locked && locked.perf) || null : locked;
+    const lk = src === "mix" ? locked : (locked && locked[src]) || null;
     const [perfPrev, setPerfPrev] = useState(null);
     useEffect(() => {
-        if (src !== "perf" || lk) return;
+        if (src === "mix" || lk) return;
         let alive = true;
-        const tm = setTimeout(() => { let v = null; try { v = perfLucky(draws, next); } catch (er) { v = null; } alive && setPerfPrev({ k: latestKey + nk, v }); }, 60);
+        const tm = setTimeout(() => { let v = null; try { v = (src === "combo" ? comboLucky : perfLucky)(draws, next); } catch (er) { v = null; } alive && setPerfPrev({ k: src + latestKey + nk, v }); }, 60);
         return () => { alive = false; clearTimeout(tm); };
     }, [src, lk ? 1 : 0, latestKey, nk]);
-    const perfP = perfPrev && perfPrev.k === latestKey + nk ? perfPrev.v : null;
-    const set = src === "perf" ? (lk ? luckySetOf(locked, t, "perf") : perfP ? luckySetOf({ perf: perfP }, t, "perf") : []) : luckySetOf(locked || preview, t);
-    const cmp = useMemo(() => {
-        const rs = picks.filter(p => p.perf && byKeyAll[p.d] && luckySetOf(p, t, "perf").length === 20 && luckySetOf(p, t).length === 20);
-        const h = (s2, p, k) => luckyHit(luckySetOf(p, t, s2), byKeyAll[p.d], t, k);
-        return { n: rs.length, m10: rs.filter(p => h("mix", p, 10)).length, m20: rs.filter(p => h("mix", p, 20)).length, p10: rs.filter(p => h("perf", p, 10)).length, p20: rs.filter(p => h("perf", p, 20)).length };
-    }, [picks, draws, t]);
+    const perfP = perfPrev && perfPrev.k === src + latestKey + nk ? perfPrev.v : null;
+    const curX = src === "mix" ? null : lk || perfP;
+    const set = src === "mix" ? luckySetOf(locked || preview, t) : curX ? luckySetOf({ [src]: curX }, t, src) : [];
+    const passK = src === "combo" && curX ? (t === "top3" ? curX.k3 : curX.k) || 0 : 0;
+    const mark = (el, i) => i < passK ? React.createElement("div", { key: "m" + i, className: "rounded-lg", style: { boxShadow: "0 0 0 1.5px #fde68a, 0 0 10px rgba(253,230,138,.35)" } }, el) : el;
+    const sinceK = src === "mix" ? data && data.since : data && data[src + "Since"];
+    const cmp = useMemo(() => [["mix", "สูตรผสม"], ["perf", "ตามผลงาน"], ["combo", "คัด 2 วิธี"]].map(([id, lb]) => { const rs = picks.filter(p => byKeyAll[p.d] && luckySetOf(p, t, id).length === 20); const h = k => rs.filter(p => luckyHit(luckySetOf(p, t, id), byKeyAll[p.d], t, k)).length; return { id, lb, n: rs.length, a10: h(10), a20: h(20) }; }), [picks, draws, t]);
     const byKey = byKeyAll;
     const byKeyX = useMemo(() => { const m = {}; draws.forEach(d => { m[keyOf(d.date)] = d; }); return m; }, [draws]);
     const sc = useMemo(() => {
@@ -740,32 +797,32 @@ function LuckySetsCard() {
     const shown = showAll ? sc.res : sc.res.slice(0, 10);
     return React.createElement("div", { className: "glass rounded-2xl p-4 fade-in", style: { boxShadow: "0 0 0 1px rgba(255,0,200,.18), 0 0 26px rgba(255,0,200,.06)" } },
         React.createElement(SectionTitle, { icon: "Target", className: "glow-pink", right: React.createElement("span", { className: "text-[11px] text-zinc-500" }, "งวด ", fmtDate(next)) }, "ชุดลุ้นงวดนี้"),
-        React.createElement("div", { className: "grid grid-cols-2 gap-1.5 mb-2" }, [["mix", "สูตรผสม"], ["perf", "ตามผลงานสูตร"]].map(([id, lb]) => React.createElement("button", { key: id, onClick: () => setSrc(id), className: `rounded-xl py-2 text-[13px] border transition ${src === id ? "chip-active" : "border-zinc-800 bg-zinc-900/60 text-zinc-400 active:bg-zinc-800"}` }, lb))),
+        React.createElement("div", { className: "grid grid-cols-3 gap-1.5 mb-2" }, [["mix", "สูตรผสม"], ["perf", "ตามผลงาน"], ["combo", "คัด 2 วิธี"]].map(([id, lb]) => React.createElement("button", { key: id, onClick: () => setSrc(id), className: `rounded-xl py-2 text-[13px] border transition ${src === id ? "chip-active" : "border-zinc-800 bg-zinc-900/60 text-zinc-400 active:bg-zinc-800"}` }, lb))),
         lk ? React.createElement("p", { className: "flex items-center gap-1.5 text-[11.5px] text-emerald-300 mb-3" }, React.createElement(Icon, { name: "Lock", size: 13 }), "ล็อกแล้วเมื่อ ", luckyTime(lk.at), " · ใช้ผลถึงงวด ", fmtKey(lk.base), " · เปลี่ยนไม่ได้")
             : React.createElement("p", { className: "flex items-start gap-1.5 text-[11.5px] text-amber-300/90 mb-3 leading-snug" }, React.createElement(Icon, { name: "Clock", size: 13, className: "mt-0.5 shrink-0" }), err && !data ? "ยังโหลดรายการล็อกไม่ได้ · " : "", "ยังไม่ล็อก ระบบจะล็อกให้เองก่อน ", timeStr, " · ชุดด้านล่างเป็นตัวอย่างจากข้อมูลตอนนี้ ยังไม่นับคะแนน"),
         React.createElement("div", { className: "grid grid-cols-4 gap-1.5 mb-3" }, LUCKY_TARGETS.map(x => React.createElement("button", { key: x.id, onClick: () => setT(x.id), className: `rounded-xl py-1.5 text-[12.5px] border transition ${t === x.id ? "chip-active" : "border-zinc-800 bg-zinc-900/60 text-zinc-400 active:bg-zinc-800"}` }, x.label))),
         React.createElement("p", { className: "text-[12px] text-zinc-400 mb-1.5" }, "ชุด 10 ตัว ", React.createElement("span", { className: "text-zinc-500" }, "· โอกาสราว ", b10.toFixed(t === "top3" ? 1 : 0), "% ต่องวด")),
         set.length < 20 ? React.createElement("p", { className: "text-[12.5px] text-zinc-400 rounded-xl bg-zinc-900/60 border border-zinc-800 px-3 py-3 mb-3" }, "กำลังทดสอบผลงานทุกสูตรย้อนหลัง ", PERF_N, " งวด เพื่อคัดเลข...") : null,
-        React.createElement("div", { className: "grid grid-cols-5 gap-1.5 mb-3" }, set.slice(0, 10).map(n => numBox(n, true))),
+        React.createElement("div", { className: "grid grid-cols-5 gap-1.5 mb-3" }, set.slice(0, 10).map((n, i) => mark(numBox(n, true), i))),
         React.createElement("p", { className: "text-[12px] text-zinc-400 mb-1.5" }, "ชุด 20 ตัว = ชุด 10 ข้างต้น + อีก 10 ตัวนี้ ", React.createElement("span", { className: "text-zinc-500" }, "· โอกาสราว ", b20.toFixed(t === "top3" ? 1 : 0), "% ต่องวด")),
-        React.createElement("div", { className: "grid grid-cols-5 gap-1.5" }, set.slice(10, 20).map(n => numBox(n, false))),
-        React.createElement(ShareBar, { text: () => `🎯 ชุดลุ้นงวด ${fmtDate(next)} · ${tLabel} · ${src === "perf" ? "ตามผลงานสูตร" : "สูตรผสม"}\nชุด 10 ตัว: ${shareNums(set.slice(0, 10), fmtN)}\nเพิ่มอีก 10 (ชุด 20): ${shareNums(set.slice(10, 20), fmtN)}` }),
-        React.createElement("p", { className: "text-[11px] text-zinc-500 mt-2 leading-snug" }, src === "perf" ? `เลือกจากเลขเด่นตามผลงานสูตร: ถ่วงน้ำหนักแต่ละสูตรตามผลงานย้อนหลัง ${PERF_N} งวด (ไม่รวมสุ่มล้วน) · ระบบล็อกชุดก่อนผลออกทุกงวด แล้วตรวจผลให้เอง · ผลงานในอดีตไม่รับประกันงวดหน้า` : t === "top3" ? "3 ตัวบน = 3 ตัวท้ายของรางวัลพิเศษ · เลือกด้วยสูตรผสมผสาน 3 ตัว · ระบบล็อกชุดก่อนผลออกทุกงวด แล้วตรวจผลให้เองเมื่อผลออก" : "เลือกด้วยสูตรผสมผสาน (รวมคะแนนทุกสูตร) · ระบบล็อกชุดก่อนผลออกทุกงวด แล้วตรวจผลให้เองเมื่อผลออก"),
+        React.createElement("div", { className: "grid grid-cols-5 gap-1.5" }, set.slice(10, 20).map((n, i) => mark(numBox(n, false), i + 10))),
+        React.createElement(ShareBar, { text: () => `🎯 ชุดลุ้นงวด ${fmtDate(next)} · ${tLabel} · ${{ mix: "สูตรผสม", perf: "ตามผลงานสูตร", combo: "คัด 2 วิธี" }[src]}\nชุด 10 ตัว: ${shareNums(set.slice(0, 10), fmtN)}\nเพิ่มอีก 10 (ชุด 20): ${shareNums(set.slice(10, 20), fmtN)}` }),
+        React.createElement("p", { className: "text-[11px] text-zinc-500 mt-2 leading-snug" }, src === "combo" ? `คัดเลขที่ติดอันดับดีทั้งใน "เลขที่ตรงกันในหลายสูตร" และ "เลขเด่นจากผลงานสูตร" (💎 ก่อน แล้ว ⭐) ถ้าไม่ครบ 20 ตัวเติมด้วยคะแนนรวมของ 2 วิธี · กรอบทอง = ผ่านทั้ง 2 วิธี (${passK} ตัว) · ไม่รวมเลขสำนักดัง · ระบบล็อกก่อนผลออกทุกงวด แล้วตรวจผลให้เอง` : src === "perf" ? `เลือกจากเลขเด่นตามผลงานสูตร: ถ่วงน้ำหนักแต่ละสูตรตามผลงานย้อนหลัง ${PERF_N} งวด (ไม่รวมสุ่มล้วน) · ระบบล็อกชุดก่อนผลออกทุกงวด แล้วตรวจผลให้เอง · ผลงานในอดีตไม่รับประกันงวดหน้า` : t === "top3" ? "3 ตัวบน = 3 ตัวท้ายของรางวัลพิเศษ · เลือกด้วยสูตรผสมผสาน 3 ตัว · ระบบล็อกชุดก่อนผลออกทุกงวด แล้วตรวจผลให้เองเมื่อผลออก" : "เลือกด้วยสูตรผสมผสาน (รวมคะแนนทุกสูตร) · ระบบล็อกชุดก่อนผลออกทุกงวด แล้วตรวจผลให้เองเมื่อผลออก"),
         React.createElement("div", { className: "mt-4 pt-3 border-t border-zinc-800/80" },
-            React.createElement("div", { className: "flex items-center justify-between mb-2" }, React.createElement("h3", { className: "text-[13.5px] font-semibold text-zinc-200 flex items-center gap-1.5" }, React.createElement(Icon, { name: "Trophy", size: 15, className: "text-yellow-300" }), "สกอร์บอร์ด"), React.createElement("span", { className: "text-[11px] text-zinc-500" }, (src === "perf" ? data && data.perfSince : data && data.since) ? `เริ่มนับ ${fmtKey(src === "perf" ? data.perfSince : data.since)} · ${tLabel}` : tLabel)),
-            sc.n === 0 ? React.createElement("p", { className: "text-[12.5px] text-zinc-400 rounded-xl bg-zinc-900/60 border border-zinc-800 px-3 py-3 leading-snug" }, src === "perf" ? "แบบตามผลงานสูตรเริ่มนับตั้งแต่งวดแรกที่ล็อก · ยังไม่มีงวดที่ตรวจผล" : "ยังไม่มีงวดที่ตรวจผล · งวดแรกจะนับหลังผลออก ", src === "perf" ? "" : timeStr, src === "perf" ? "" : " ของงวดที่ล็อกไว้") : React.createElement(React.Fragment, null,
+            React.createElement("div", { className: "flex items-center justify-between mb-2" }, React.createElement("h3", { className: "text-[13.5px] font-semibold text-zinc-200 flex items-center gap-1.5" }, React.createElement(Icon, { name: "Trophy", size: 15, className: "text-yellow-300" }), "สกอร์บอร์ด"), React.createElement("span", { className: "text-[11px] text-zinc-500" }, sinceK ? `เริ่มนับ ${fmtKey(sinceK)} · ${tLabel}` : tLabel)),
+            sc.n === 0 ? React.createElement("p", { className: "text-[12.5px] text-zinc-400 rounded-xl bg-zinc-900/60 border border-zinc-800 px-3 py-3 leading-snug" }, src !== "mix" ? "แบบนี้เริ่มนับตั้งแต่งวดแรกที่ล็อก · ยังไม่มีงวดที่ตรวจผล" : "ยังไม่มีงวดที่ตรวจผล · งวดแรกจะนับหลังผลออก ", src !== "mix" ? "" : timeStr, src !== "mix" ? "" : " ของงวดที่ล็อกไว้") : React.createElement(React.Fragment, null,
                 React.createElement("div", { className: "space-y-2 mb-2" }, [[10, sc.c10, sc.p10, b10], [20, sc.c20, sc.p20, b20]].map(([k, c, p, b]) => React.createElement("div", { key: k, className: "rounded-xl bg-zinc-900/60 border border-zinc-800 px-3 py-2" },
                     React.createElement("div", { className: "flex items-center justify-between" }, React.createElement("span", { className: "text-[12.5px] text-zinc-300" }, "ชุด ", k, " ตัว: ถูก ", React.createElement("b", { className: "digi text-zinc-100" }, c), " / ", sc.n, " งวด"), React.createElement(LuckyVerdict, { p, base: b, n: sc.n })),
                     React.createElement("div", { className: "relative h-2 mt-2 rounded-full bg-zinc-800 overflow-hidden" }, React.createElement("div", { className: "absolute inset-y-0 left-0 rounded-full", style: { width: `${Math.min(100, p)}%`, background: k === 10 ? "linear-gradient(90deg,#ff00c8,#aa00ff)" : "linear-gradient(90deg,#00e5ff,#0091ff)" } }), React.createElement("div", { className: "absolute inset-y-0 w-0.5 bg-yellow-300", style: { left: `${Math.min(100, b)}%` } })),
                     React.createElement("p", { className: "text-[10.5px] text-zinc-500 mt-1" }, "ของเรา ", p.toFixed(t === "top3" ? 1 : 0), "% · เส้นเหลือง = เกณฑ์สุ่ม ", b.toFixed(t === "top3" ? 1 : 0), "%")))),
                 React.createElement("div", { className: "grid grid-cols-3 gap-1.5 mb-3" }, stat("ลุ้นแล้ว", sc.n, "งวด"), stat("ถูกติดกันตอนนี้", sc.cur, "งวด (ชุด 20)"), stat("ติดกันสูงสุด", sc.best, "งวด (ชุด 20)"))),
             React.createElement("div", { className: "rounded-xl border border-emerald-400/25 bg-emerald-500/5 px-3 py-2 mb-3" },
-                React.createElement("p", { className: "text-[12px] text-emerald-200 mb-1" }, "เทียบ 2 แบบ", cmp.n ? ` · ${cmp.n} งวดที่มีทั้งคู่` : ""),
-                cmp.n === 0 ? React.createElement("p", { className: "text-[11.5px] text-zinc-400 leading-snug" }, "แบบตามผลงานสูตรเริ่มล็อกและนับตั้งแต่งวดถัดไป · พอมีผลจะเทียบกับสูตรผสมให้ที่นี่") :
-                React.createElement("div", { className: "grid grid-cols-[1fr_auto_auto] gap-x-3 gap-y-0.5 text-[11.5px]" },
-                    React.createElement("span", { className: "text-zinc-500" }, ""), React.createElement("span", { className: "text-zinc-500 text-right" }, "ชุด 10"), React.createElement("span", { className: "text-zinc-500 text-right" }, "ชุด 20"),
-                    ...[["สูตรผสม", cmp.m10, cmp.m20], ["ตามผลงานสูตร", cmp.p10, cmp.p20]].flatMap(([lb, a1, a2]) => [React.createElement("span", { key: lb, className: "text-zinc-300" }, lb), React.createElement("span", { key: lb + "1", className: "digi text-zinc-100 text-right" }, (100 * a1 / cmp.n).toFixed(dec), "%"), React.createElement("span", { key: lb + "2", className: "digi text-zinc-100 text-right" }, (100 * a2 / cmp.n).toFixed(dec), "%")]),
-                    React.createElement("span", { className: "text-yellow-300/80" }, "เกณฑ์สุ่ม"), React.createElement("span", { className: "digi text-yellow-300/80 text-right" }, b10.toFixed(dec), "%"), React.createElement("span", { className: "digi text-yellow-300/80 text-right" }, b20.toFixed(dec), "%"))),
+                React.createElement("p", { className: "text-[12px] text-emerald-200 mb-1" }, "เทียบ 3 แบบ (ถูกกี่ % ของงวดที่ล็อกไว้)"),
+                React.createElement("div", { className: "grid grid-cols-[1fr_auto_auto_auto] gap-x-3 gap-y-0.5 text-[11.5px] items-center" },
+                    React.createElement("span", { className: "text-zinc-500" }, ""), React.createElement("span", { className: "text-zinc-500 text-right" }, "งวด"), React.createElement("span", { className: "text-zinc-500 text-right" }, "ชุด 10"), React.createElement("span", { className: "text-zinc-500 text-right" }, "ชุด 20"),
+                    ...cmp.flatMap(c => [React.createElement("span", { key: c.id, className: c.id === src ? "text-zinc-100 font-semibold" : "text-zinc-300" }, c.lb), React.createElement("span", { key: c.id + "n", className: "digi text-zinc-400 text-right" }, c.n), ...(c.n ? [React.createElement("span", { key: c.id + "1", className: "digi text-zinc-100 text-right" }, (100 * c.a10 / c.n).toFixed(dec), "%"), React.createElement("span", { key: c.id + "2", className: "digi text-zinc-100 text-right" }, (100 * c.a20 / c.n).toFixed(dec), "%")] : [React.createElement("span", { key: c.id + "1", className: "text-zinc-500 text-right" }, "รอ"), React.createElement("span", { key: c.id + "2", className: "text-zinc-500 text-right" }, "ผล")])]),
+                    React.createElement("span", { className: "text-yellow-300/80" }, "เกณฑ์สุ่ม"), React.createElement("span", null, ""), React.createElement("span", { className: "digi text-yellow-300/80 text-right" }, b10.toFixed(dec), "%"), React.createElement("span", { className: "digi text-yellow-300/80 text-right" }, b20.toFixed(dec), "%")),
+                cmp.some(c => !c.n) && React.createElement("p", { className: "text-[10.5px] text-zinc-500 mt-1 leading-snug" }, "แบบที่ขึ้น \"รอผล\" เริ่มล็อกและนับตั้งแต่งวดถัดไป · แต่ละแบบนับตามจำนวนงวดของตัวเอง")),
             React.createElement("div", { className: "space-y-1.5" },
                 pending.map(p => React.createElement("div", { key: "p" + p.d, className: "flex items-center gap-3 rounded-xl bg-zinc-900/60 border border-zinc-800 px-3 py-1.5" }, React.createElement("span", { className: "text-[11.5px] text-zinc-400 w-[86px] shrink-0" }, fmtKey(p.d)), React.createElement("span", { className: "text-[12.5px] text-zinc-500 flex-1" }, "ล็อกแล้ว"), pill("รอผล", "text-amber-300 border-amber-400/40"))),
                 shown.map(r => React.createElement("div", { key: r.p.d, className: "rounded-xl bg-zinc-900/60 border border-zinc-800" },
@@ -1511,7 +1568,7 @@ function YearSummary({ subset: e, filtered: t }) {
 }
 const TIPS_META = { id: "tips", name: "เลขเด็ดสำนักดัง", icon: "Newspaper", desc: "รวมเลขเด็ดจากสำนักใบ้หวยและเลขขายดีที่สื่อรวบรวมไว้ก่อนหวยออก เรียงตามจำนวนแหล่งที่พูดถึงเลขนั้น (ไม่ใช่การคำนวณทางสถิติ)" };
 const TOP10_NAME = "10 อันดับขายดี";
-const formulaName = e => e === "tips" ? TIPS_META.name : e === "perf" ? "เลขเด่นจากผลงานสูตร" : e === "overlap" ? "เลขที่ตรงกันในหลายสูตร" : (FORMULAS.find(t => t.id === e) || {}).name || e;
+const formulaName = e => e === "tips" ? TIPS_META.name : e === "perf" ? "เลขเด่นจากผลงานสูตร" : e === "combo" ? "เลขคัดจาก 2 วิธี" : e === "overlap" ? "เลขที่ตรงกันในหลายสูตร" : (FORMULAS.find(t => t.id === e) || {}).name || e;
 const NO_TIPS = { draws: {} };
 let tipsPromise = null;
 function useTips() {
@@ -1634,16 +1691,9 @@ function Predictor() {
         return React.createElement("button", { key: D.n, onClick: () => g(P ? null : X), className: "flex flex-col items-center gap-1 active:scale-95 transition", "aria-label": `ชุดที่ ${X + 1} เลข ${padM(D.n, l)}` }, React.createElement("div", { className: "rounded-full p-[3px]", style: P ? { boxShadow: `0 0 0 2px #fff, 0 0 16px ${V[0]}` } : {} }, React.createElement(Ball, { value: padM(D.n, l), c1: V[0], c2: V[1], delay: 800 + W * 80, size: "3rem" })), React.createElement("span", { className: `text-[10.5px] ${P ? "text-white" : "text-zinc-500"}` }, "ชุดที่ ", X + 1));
     })), c !== null && x.pairs[c] && React.createElement("div", { className: "mt-3 rounded-xl bg-zinc-900/70 border border-cyan-400/30 p-3 fade-in" }, React.createElement("p", { className: "text-[12px] text-zinc-500" }, "ชุดที่ ", c + 1, " · เลข ", React.createElement("span", { className: "digi glow-cyan font-bold" }, padM(x.pairs[c].n, l)), " · ", S ? "ที่มา" : "เหตุผลทางสถิติ"), React.createElement("p", { className: "text-[13px] text-zinc-300 leading-snug mt-0.5" }, x.pairs[c].reason)))), React.createElement(PredictShare,{result:x,formula:a,mode:l,target:t}),React.createElement(SaveToJournal, { result: x, formula: a, count: s, target: t, mode: l }), React.createElement(OverlapCard, { count: s, mode: l, L3: d })), S ? React.createElement(TipsAccuracy, { tips: y, count: s, mode: l, L3: d }) : p ? React.createElement("div", { className: "glass rounded-2xl p-4" }, React.createElement(SectionTitle, { icon: "Gauge", className: "text-zinc-200" }, "ความแม่นยำย้อนหลัง (Backtesting)"), v ? v.N === 0 ? React.createElement("p", { className: "text-[12.5px] text-zinc-500" }, "ยังไม่มีข้อมูล", modeLabel(l), "ให้ทดสอบ") : React.createElement(React.Fragment, null, React.createElement("p", { className: "text-[12px] text-zinc-500 mb-3" }, 'ทดสอบ "', R.name, '" กับ ', v.N, " งวดล่าสุด โดยใช้เฉพาะข้อมูลก่อนหน้างวดนั้นๆ"), React.createElement("div", { className: "flex justify-between text-[13px] mb-1.5" }, React.createElement("span", { className: "text-zinc-300" }, modeLabel(l), " (", s, " ชุด) ถูก"), React.createElement("span", { className: "digi font-bold glow-green" }, v.hits, "/", v.N, " งวด · ", v.pair.toFixed(0), "%")), React.createElement("div", { className: "relative h-3 rounded-full bg-zinc-800 overflow-visible" }, React.createElement("div", { className: "rgb-bar h-full rounded-full transition-all duration-700", style: { width: `${Math.max(v.pair * 4, 2)}%`, boxShadow: "0 0 12px rgba(255,0,200,.6)" } }), React.createElement("div", { className: "absolute -top-1 h-5 w-0.5 bg-white/70", style: { left: `${Math.min(100, v.base * 4)}%` } })), React.createElement("p", { className: "text-[11px] text-zinc-500 mt-1" }, "เส้นขาว = โอกาสสุ่ม ≈ ", v.base.toFixed(2), "% ต่องวด (แถบขยาย 4 เท่าให้เห็นชัด) · คาดว่าถ้าสุ่มจะถูกประมาณ ", (v.base / 100 * v.N).toFixed(1), " งวดจาก ", v.N)) : React.createElement("p", { className: "text-[12.5px] text-zinc-500 flex items-center gap-2" }, React.createElement(Icon, { name: "Loader2", size: 14, className: "animate-spin" }), l === "back3" && !d ? "กำลังโหลดข้อมูลท้าย 3 ตัว..." : "กำลังทดสอบย้อนหลัง 100 งวด..."), React.createElement("p", { className: "text-[11px] text-zinc-500 mt-2 flex gap-1.5" }, React.createElement(Icon, { name: "Info", size: 13, className: "shrink-0 mt-0.5" }), "เลข 3 ตัวมี 1,000 แบบ โอกาสถูกต่ำมาก ผลจาก 100 งวดยังแกว่งได้เยอะ")) : React.createElement("div", { className: "glass rounded-2xl p-4" }, React.createElement(SectionTitle, { icon: "Gauge", className: "text-zinc-200" }, "ความแม่นยำย้อนหลัง (Backtesting)"), React.createElement("p", { className: "text-[12px] text-zinc-500 mb-3" }, 'ทดสอบ "', R.name, '" กับ ', v.N, " งวดล่าสุด โดยใช้เฉพาะข้อมูลก่อนหน้างวดนั้นๆ"), [{ label: `ชุด 2 ตัว (${s} ชุด) ตรงบนหรือล่าง`, v: v.pair, base: +F.toFixed(1) }, { label: "เลขเด่นหลักติด 2 ตัวล่าง", v: v.digit, base: 36 }].map(D => React.createElement("div", { key: D.label, className: "mb-4 last:mb-0" }, React.createElement("div", { className: "flex justify-between text-[13px] mb-1.5" }, React.createElement("span", { className: "text-zinc-300" }, D.label), React.createElement("span", { className: "digi font-bold glow-green" }, D.v.toFixed(0), "%")), React.createElement("div", { className: "relative h-3 rounded-full bg-zinc-800 overflow-visible" }, React.createElement("div", { className: "rgb-bar h-full rounded-full transition-all duration-700", style: { width: `${Math.max(D.v, 2)}%`, boxShadow: "0 0 12px rgba(255,0,200,.6)" } }), React.createElement("div", { className: "absolute -top-1 h-5 w-0.5 bg-white/70", style: { left: `${D.base}%` } })), React.createElement("p", { className: "text-[11px] text-zinc-500 mt-1" }, "เส้นขาว = โอกาสสุ่มตามทฤษฎี ≈ ", D.base, "%"))), React.createElement("p", { className: "text-[11px] text-zinc-500 mt-2 flex gap-1.5" }, React.createElement(Icon, { name: "Info", size: 13, className: "shrink-0 mt-0.5" }), "ผลแต่ละงวดเป็นอิสระต่อกัน ผลย้อนหลังไม่ได้บ่งชี้ผลในอนาคต")), React.createElement(FormulaLeaderboard, { count: s, mode: l, L3: d, current: a, onPick: D => {
             n(D), window.scrollTo({ top: 0, behavior: "smooth" });
-        } }), React.createElement(PerfPickCard, { count: s, mode: l, L3: d }));
+        } }), React.createElement(PerfPickCard, { count: s, mode: l, L3: d }), React.createElement(ComboPickCard, { count: s, mode: l, L3: d }));
 }
 // ===== เลขที่ตรงกันในหลายสูตร: ให้คะแนนตามอันดับ + นับเป็นกลุ่มสูตร (สูตรที่คิดคล้ายกันนับเป็นเสียงเดียว) =====
-const OV_GROUPS = [
-    { id: "freq", name: "ความถี่", color: "#ff5ce1", ids: ["freq", "hybrid", "momentum", "ensemble"] },
-    { id: "pattern", name: "รูปแบบเลข", color: "#5ff6ff", ids: ["mirror", "rood", "sumdigit"] },
-    { id: "time", name: "จังหวะเวลา", color: "#86efac", ids: ["weekday", "overdue", "markov"] },
-    { id: "tips", name: "สำนักดัง", color: "#fde68a", ids: ["tips"] }
-];
-const ovGroupOf = id => OV_GROUPS.find(g => g.ids.includes(id)) || { id: "other", name: "อื่น ๆ", color: "#d4d4d8", ids: [] };
 const OV_TIER = [null, { k: 1, icon: "⚪", name: "ทั่วไป", color: "#a1a1aa", bd: "rgba(161,161,170,.35)", bg: "rgba(39,39,42,.5)" }, { k: 2, icon: "✅", name: "รอง", color: "#5ff6ff", bd: "rgba(0,229,255,.45)", bg: "rgba(0,229,255,.07)" }, { k: 3, icon: "🔥", name: "เน้น", color: "#ff8ae8", bd: "rgba(255,0,200,.6)", bg: "rgba(255,0,200,.1)" }];
 function overlapShareText(rows, count, mode, date) {
     const fmt = l => l.map(r => padM(r.n, mode)).join(" · ");
@@ -1660,32 +1710,7 @@ function OverlapCard({ count: e, mode: t = "2", L3: a }) {
     const tipsRes = tp && tp.pairs.length ? tp : null;
     const keyOfN = N => t === "tod" ? todKey(N) : N;
     const fs = [...FORMULAS.filter(f => f.id !== "ensemble" && f.id !== "random"), ...(tipsRes ? [TIPS_META] : [])];
-    const rows = useMemo(() => {
-        const M = new Map();
-        fs.forEach(f => {
-            let res = null;
-            try { res = f.id === "tips" ? tipsRes : t === "2" ? predict(f.id, n, s, e) : predict3(f.id, n, s, e, t, a); } catch (er) { res = null; }
-            if (!res) return;
-            const g = ovGroupOf(f.id);
-            res.pairs.slice(0, e).forEach((p, idx) => {
-                const K = keyOfN(p.n);
-                if (!M.has(K)) M.set(K, { n: p.n, formulas: [], groups: {} });
-                const o = M.get(K);
-                if (o.formulas.some(x => x.id === f.id)) return;
-                const pts = (e - idx) / e * 10;
-                o.formulas.push({ id: f.id, name: f.name, rank: idx + 1, g: g.id });
-                o.groups[g.id] = o.groups[g.id] ? { best: Math.max(o.groups[g.id].best, pts), extra: o.groups[g.id].extra + 1 } : { best: pts, extra: 0 };
-            });
-        });
-        const hotCap = Math.ceil(e / 3);
-        let hot = 0;
-        return [...M.values()].map(o => {
-            const gids = Object.keys(o.groups);
-            const score = gids.reduce((acc, k) => acc + o.groups[k].best + 0.5 * o.groups[k].extra, 0);
-            return { ...o, gids, nG: gids.length, score: Math.round(score * 10) / 10 };
-        }).sort((x, y) => y.nG - x.nG || y.score - x.score || x.n - y.n)
-          .map(o => ({ ...o, tier: o.nG >= 3 && hot++ < hotCap ? 3 : o.nG >= 2 ? 2 : 1 }));
-    }, [n, s, e, tipsDay, t, a]);
+    const rows = useMemo(() => ovRows(n, s, e, t, a, tipsRes, TIPS_META), [n, s, e, tipsDay, t, a]);
     const [all, setAll] = useState(false);
     const [openN, setOpenN] = useState(null);
     useEffect(() => { setAll(false); setOpenN(null); }, [e, t]);
@@ -1787,6 +1812,64 @@ function PerfPickCard({ count: e, mode: t = "2", L3: a }) {
             React.createElement(ShareBar, { text: () => perfShareText(rows, e, t, s), className: "mt-3" }),
             React.createElement("button", { onClick: save, disabled: saved, className: `mt-2 w-full flex items-center justify-center gap-2 rounded-xl py-3 text-[13.5px] border transition ${saved ? "border-emerald-400/40 text-emerald-200 bg-emerald-400/5" : "border-violet-400/50 text-violet-100 bg-violet-500/10 active:scale-[.98]"}` }, React.createElement(Icon, { name: saved ? "CheckCircle2" : "BookOpen", size: 17 }), saved ? 'บันทึกแล้ว · ดูผลได้ในแท็บ "ของฉัน"' : `บันทึกเลข 🔥 เน้น + ✅ รอง (${S.length} เลข) ไว้ตรวจภายหลัง`),
             React.createElement("p", { className: "text-[11px] text-zinc-500 mt-3" }, "ถ่วงน้ำหนักตามผลงานย้อนหลัง ", PERF_N, " งวด · ผลงานในอดีตไม่รับประกันงวดหน้า")));
+}
+// ===== การ์ด: เลขคัดจาก 2 วิธี (เลขที่ตรงกันหลายสูตร × เลขเด่นจากผลงานสูตร) =====
+const CB_LV = [null, { icon: "⭐", name: "คัดรอง", color: "#5ff6ff", bd: "rgba(0,229,255,.45)", bg: "rgba(0,229,255,.07)" }, { icon: "💎", name: "คัดพิเศษ", color: "#fde68a", bd: "rgba(253,230,138,.6)", bg: "rgba(253,230,138,.09)" }];
+const cbTierTxt = k => k === 3 ? "🔥" : k === 2 ? "✅" : k === 1 ? "⚪" : "—";
+function comboShareText(rows, count, mode, date) {
+    const fmt = l => l.map(r => padM(r.n, mode)).join(" · ");
+    const a = rows.filter(r => r.lv === 2), b = rows.filter(r => r.lv === 1);
+    return `💎 เลขคัดจาก 2 วิธี · ${modeLabel(mode)} · งวด ${fmtDate(date)}\n(ติดอันดับดีทั้ง "ตรงกันหลายสูตร" และ "ผลงานสูตร" · ${count} ชุดแรกของแต่ละสูตร)` +
+        (a.length ? `\n💎 คัดพิเศษ: ${fmt(a)}` : "") + (b.length ? `\n⭐ คัดรอง: ${fmt(b)}` : "") + (!a.length && !b.length ? `\nงวดนี้ไม่มีเลขผ่านทั้ง 2 วิธี · ใกล้เคียงที่สุด: ${fmt(rows.slice(0, 5))}` : "");
+}
+function ComboPickCard({ count: e, mode: t = "2", L3: a }) {
+    const n = useDraws();
+    const s = useNextDraw();
+    const key = `${n.length}|${n[0] ? +n[0].date : 0}|${keyOf(s)}|${e}|${t}|${JSON.stringify(a == null ? null : a)}`;
+    const [res, setRes] = useState(null);
+    const [openN, setOpenN] = useState(null);
+    useEffect(() => {
+        let alive = true;
+        setOpenN(null);
+        const tm = setTimeout(() => { let r = null; try { r = comboRows(n, s, e, t, a); } catch (er) { r = null; } alive && setRes({ key, r }); }, 120);
+        return () => { alive = false; clearTimeout(tm); };
+    }, [key]);
+    const ready = res && res.key === key;
+    const rows = ready && res.r ? res.r : [];
+    const picked = rows.filter(r => r.lv > 0);
+    const near = picked.length ? [] : rows.slice(0, 5);
+    const S = (picked.length ? picked : near).map(r => r.n);
+    const [jr, setJr] = useStore(journalStore);
+    const T = keyOf(s);
+    const y = `${T}-combo-${e}${t === "2" ? "" : "-" + t}`;
+    const saved = S.length > 0 && jr.some(N => N.id === y && N.pairs.join() === S.join());
+    const save = () => setJr([{ id: y, at: Date.now(), target: T, formula: "combo", count: e, mode: t, pairs: S, digits: [], votes: Object.fromEntries((picked.length ? picked : near).map(r => [r.n, r.lv])), voters: {} }, ...jr.filter(N => N.id !== y)].slice(0, 200));
+    const dec = t === "2" ? 0 : 1;
+    const row = (r, dim) => {
+        const L = CB_LV[r.lv] || { icon: "·", name: "ใกล้เคียง", color: "#a1a1aa", bd: "rgba(161,161,170,.35)", bg: "rgba(39,39,42,.5)" }, isOpen = openN === r.n;
+        return React.createElement("button", { key: r.n, onClick: () => setOpenN(isOpen ? null : r.n), className: "w-full text-left rounded-xl border px-3 py-2.5", style: { borderColor: L.bd, background: L.bg, opacity: dim ? .85 : 1 } },
+            React.createElement("div", { className: "flex items-center gap-3" },
+                React.createElement("span", { className: "digi text-[26px] font-black leading-none", style: { color: L.color, minWidth: t === "2" ? 46 : 64, textShadow: r.lv === 2 ? "0 0 12px rgba(253,230,138,.6)" : "none" } }, padM(r.n, t)),
+                React.createElement("div", { className: "flex-1 min-w-0" },
+                    React.createElement("div", { className: "flex items-center gap-1.5 flex-wrap" }, React.createElement("span", { className: "text-[11.5px] rounded-full px-2 py-0.5 border", style: { color: L.color, borderColor: L.bd, background: L.bg } }, L.icon, " ", L.name), React.createElement("span", { className: "text-[12px] text-zinc-400" }, "คะแนนรวม ", r.sc, "/100")),
+                    React.createElement("p", { className: "text-[11.5px] text-zinc-500 mt-1" }, "หลายสูตร ", cbTierTxt(r.ovT), " · ผลงานสูตร ", cbTierTxt(r.pfT))),
+                React.createElement("span", { className: "text-zinc-500 text-[12px]" }, isOpen ? "▴" : "▾")),
+            isOpen && React.createElement("div", { className: "mt-2 pt-2 border-t border-zinc-800 space-y-1.5" },
+                r.ov && React.createElement("div", { className: "flex flex-wrap gap-1" }, React.createElement("span", { className: "text-[11px] text-zinc-500 mr-1" }, "กลุ่มสูตร:"), r.ov.gids.map(gid => { const g = OV_GROUPS.find(x => x.id === gid) || ovGroupOf(gid); return React.createElement("span", { key: gid, className: "text-[11px] rounded-md px-1.5 py-0.5", style: { color: g.color, background: "rgba(255,255,255,.05)", border: `1px solid ${g.color}55` } }, g.name); })),
+                r.pf && React.createElement("div", { className: "flex flex-wrap gap-1" }, React.createElement("span", { className: "text-[11px] text-zinc-500 mr-1" }, "ผลงาน:"), r.pf.formulas.map(f => React.createElement("span", { key: f.id, className: `text-[11px] rounded-full px-2 py-0.5 border ${f.above ? "border-emerald-400/40 text-emerald-100 bg-emerald-500/10" : "border-violet-400/40 text-violet-100 bg-violet-500/10"}` }, f.name, " ", f.pct.toFixed(dec), "% · #", f.rank)))));
+    };
+    return React.createElement("div", { className: "glass rounded-2xl p-4 fade-in", style: { boxShadow: "0 0 0 1px rgba(253,230,138,.25), 0 0 26px rgba(253,230,138,.07)" } },
+        React.createElement(SectionTitle, { icon: "Gem", className: "text-yellow-200" }, "เลขคัดจาก 2 วิธี"),
+        React.createElement("p", { className: "text-[12px] text-zinc-500 -mt-1 mb-2 leading-snug" }, "เลข", modeLabel(t), " ที่ติดอันดับดีทั้งใน \"เลขที่ตรงกันในหลายสูตร\" และ \"เลขเด่นจากผลงานสูตร\" (", e, " ชุดแรกของแต่ละสูตร) งวด ", fmtDate(s)),
+        !ready ? React.createElement("p", { className: "text-[12.5px] text-zinc-400 rounded-xl bg-zinc-900/60 border border-zinc-800 px-3 py-3" }, "กำลังเทียบ 2 วิธี...") :
+        React.createElement("div", null,
+            React.createElement("div", { className: "flex flex-wrap gap-1.5 mb-3" }, [2, 1].map(k => React.createElement("span", { key: k, className: "text-[11.5px] rounded-full px-2 py-0.5 border", style: { color: CB_LV[k].color, borderColor: CB_LV[k].bd, background: CB_LV[k].bg } }, CB_LV[k].icon, " ", CB_LV[k].name, " ", rows.filter(r => r.lv === k).length))),
+            picked.length ? React.createElement("div", { className: "space-y-1.5" }, picked.map(r => row(r))) :
+                React.createElement("div", null, React.createElement("p", { className: "text-[12.5px] text-amber-200/90 rounded-xl bg-amber-500/5 border border-amber-400/30 px-3 py-2 mb-2" }, "งวดนี้ไม่มีเลขที่ผ่านทั้ง 2 วิธี · ด้านล่างคือเลขคะแนนรวมใกล้เคียงที่สุด"), React.createElement("div", { className: "space-y-1.5" }, near.map(r => row(r, true)))),
+            React.createElement("p", { className: "text-[11.5px] text-zinc-500 mt-2 leading-snug" }, "💎 คัดพิเศษ = 🔥 ทั้งสองวิธี หรือ 🔥 วิธีหนึ่ง + ✅ อีกวิธี · ⭐ คัดรอง = ✅ ทั้งสองวิธี · คะแนนรวม = คะแนนของ 2 วิธีเทียบกับตัวสูงสุด · ไม่รวมเลขสำนักดัง · แตะเลขเพื่อดูรายละเอียด"),
+            React.createElement(ShareBar, { text: () => comboShareText(rows, e, t, s), className: "mt-3" }),
+            S.length > 0 && React.createElement("button", { onClick: save, disabled: saved, className: `mt-2 w-full flex items-center justify-center gap-2 rounded-xl py-3 text-[13.5px] border transition ${saved ? "border-emerald-400/40 text-emerald-200 bg-emerald-400/5" : "border-violet-400/50 text-violet-100 bg-violet-500/10 active:scale-[.98]"}` }, React.createElement(Icon, { name: saved ? "CheckCircle2" : "BookOpen", size: 17 }), saved ? 'บันทึกแล้ว · ดูผลได้ในแท็บ "ของฉัน"' : `บันทึกเลขคัด (${S.length} เลข) ไว้ตรวจภายหลัง`),
+            React.createElement("p", { className: "text-[11px] text-zinc-500 mt-3" }, "ทั้งสองวิธีใช้ผลย้อนหลังชุดเดียวกัน เลขที่ผ่านทั้งคู่ไม่ได้มีโอกาสออกมากกว่าเลขอื่น · เพื่อความบันเทิง")));
 }
 function FormulaLeaderboard({ count: e, current: t, onPick: a, mode: n = "2", L3: s }) {
     const i = useDraws();
