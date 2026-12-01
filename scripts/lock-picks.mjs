@@ -72,6 +72,25 @@ if (old && !old.set3 && !tooLate) {
   console.log(`ล็อกงวด ${target}: ชุด 10 = ${set.slice(0, 10).join(' ')} · ชุด 20 เพิ่ม = ${set.slice(10).join(' ')} | 3 ตัว ชุด 10 = ${set3.slice(0, 10).join(' ')} · +10 = ${set3.slice(10).join(' ')} (ใช้ผลถึง ${latest})`);
 }
 
+// ===== ล็อก 3 แบบ (ตามผลงาน / คัด 2 วิธี / รวม 3 แบบ) พร้อมเลขเด็ดสำนักดัง =====
+// รอให้เลขเด็ดของงวดนั้นเข้ามาก่อน แล้วล็อกในช่วง 1 ชม. ก่อนเส้นตาย (12:00 น. ของวันออก)
+// ถ้าพลาดช่วงนี้แต่ยังไม่ถึงเวลาออก จะล็อกให้แบบช้า (ติดป้าย late) เพื่อให้มีชุดเสมอ · สูตรผสมยังล็อกเร็วเหมือนเดิม
+const LOCK_DEADLINE = Date.UTC(+target.slice(0, 4), +target.slice(4, 6) - 1, +target.slice(6, 8), 12 - 7, 0);
+const WIN_START = LOCK_DEADLINE - 60 * 60e3;
+const TIPS_FILE = new URL('data/tips.json', ROOT);
+const TIPS_DAY = (() => { try { const j = JSON.parse(readFileSync(TIPS_FILE, 'utf8')); return (j.draws && j.draws[target]) || null; } catch { return null; } })();
+{
+  // งวดถัดไปที่ล็อก 3 แบบไว้ก่อนมีระบบเลขเด็ด (ยังไม่ถึงช่วงล็อก) → ปล่อยให้ล็อกใหม่ในช่วงล็อกพร้อมเลขเด็ด
+  const pk0 = existsSync(PICKS) ? JSON.parse(readFileSync(PICKS, 'utf8')) : null;
+  const p0 = pk0 && (pk0.picks || []).find(x => x.d === target);
+  if (p0 && nowMs < WIN_START) {
+    let ch = false;
+    for (const k of ['perf', 'combo', 'all3']) if (p0[k] && p0[k].tips === undefined) { delete p0[k]; ch = true; }
+    if (ch) { writeFileSync(PICKS, JSON.stringify(pk0, null, 1) + '\n'); console.log(`งวด ${target}: ปลดล็อก 3 แบบที่ล็อกก่อนมีระบบเลขเด็ด เพื่อล็อกใหม่พร้อมเลขเด็ด`); }
+  }
+}
+const lockInfo = () => ({ tips: TIPS_DAY ? (TIPS_DAY.entries || []).length + ((TIPS_DAY.top || []).length ? 1 : 0) : 0, ...(nowMs > LOCK_DEADLINE ? { late: true } : {}) });
+
 // ===== ชุดลุ้นแบบ "ตามผลงานสูตร" (เลขเด่นถ่วงน้ำหนักตามผลงานย้อนหลัง 100 งวด) → picks[].perf =====
 // ล็อกครั้งเดียวต่องวด ก่อนเวลาออก · งวดที่ล็อกชุดสูตรผสมไว้แล้วจะเติมให้ถ้ายังไม่เลยเวลา · ไม่ล็อกย้อนหลัง
 {
@@ -81,12 +100,13 @@ if (old && !old.set3 && !tooLate) {
   if (!p) console.log(`ตามผลงานสูตร: ยังไม่มีรายการงวด ${target}`);
   else if (p.perf) console.log(`ตามผลงานสูตร: งวด ${target} ล็อกไว้แล้ว`);
   else if (late) console.log(`ตามผลงานสูตร: งวด ${target} เลยเวลาล็อกแล้ว`);
+  else if (nowMs < WIN_START) console.log(`ตามผลงานสูตร: งวด ${target} รอล็อกพร้อมเลขเด็ด (เริ่ม ${new Date(WIN_START + 7 * 3600e3).toISOString().slice(0, 16).replace('T', ' ')} น.)`);
   else {
-    const v = C.perfLucky(draws, C.keyToDate(target));
+    const v = C.perfLucky(draws, C.keyToDate(target), null, TIPS_DAY);
     const set = v.set.map(n => pad(n)), set3 = v.set3.map(n => pad(n, 3));
     if (set.length !== 20 || new Set(set).size !== 20) throw new Error('ตามผลงานสูตร: ชุดเลข 2 ตัวไม่ครบ 20 ตัว');
     if (set3.length !== 20 || new Set(set3).size !== 20) throw new Error('ตามผลงานสูตร: ชุดเลข 3 ตัวไม่ครบ 20 ตัว');
-    p.perf = { set, set3, at: new Date(nowMs).toISOString(), base: latest };
+    p.perf = { ...lockInfo(), set, set3, at: new Date(nowMs).toISOString(), base: latest };
     pk2.perfSince = pk2.perfSince || target;
     pk2.spreadSince = pk2.spreadSince || target;
     writeFileSync(PICKS, JSON.stringify(pk2, null, 1) + '\n');
@@ -103,12 +123,13 @@ if (old && !old.set3 && !tooLate) {
   if (!p) console.log(`คัด 2 วิธี: ยังไม่มีรายการงวด ${target}`);
   else if (p.combo) console.log(`คัด 2 วิธี: งวด ${target} ล็อกไว้แล้ว`);
   else if (late) console.log(`คัด 2 วิธี: งวด ${target} เลยเวลาล็อกแล้ว`);
+  else if (nowMs < WIN_START) console.log(`คัด 2 วิธี: งวด ${target} รอล็อกพร้อมเลขเด็ด (เริ่ม ${new Date(WIN_START + 7 * 3600e3).toISOString().slice(0, 16).replace('T', ' ')} น.)`);
   else {
-    const v = C.comboLucky(draws, C.keyToDate(target));
+    const v = C.comboLucky(draws, C.keyToDate(target), null, TIPS_DAY);
     const set = v.set.map(n => pad(n)), set3 = v.set3.map(n => pad(n, 3));
     if (set.length !== 20 || new Set(set).size !== 20) throw new Error('คัด 2 วิธี: ชุดเลข 2 ตัวไม่ครบ 20 ตัว');
     if (set3.length !== 20 || new Set(set3).size !== 20) throw new Error('คัด 2 วิธี: ชุดเลข 3 ตัวไม่ครบ 20 ตัว');
-    p.combo = { set, set3, k: v.k, k3: v.k3, at: new Date(nowMs).toISOString(), base: latest };
+    p.combo = { ...lockInfo(), set, set3, k: v.k, k3: v.k3, at: new Date(nowMs).toISOString(), base: latest };
     pk2.comboSince = pk2.comboSince || target;
     pk2.spreadSince = pk2.spreadSince || target;
     writeFileSync(PICKS, JSON.stringify(pk2, null, 1) + '\n');
@@ -125,11 +146,12 @@ if (old && !old.set3 && !tooLate) {
   if (!p || !p.perf || !p.combo) console.log(`รวม 3 แบบ: งวด ${target} ยังล็อกแบบอื่นไม่ครบ`);
   else if (p.all3) console.log(`รวม 3 แบบ: งวด ${target} ล็อกไว้แล้ว`);
   else if (late) console.log(`รวม 3 แบบ: งวด ${target} เลยเวลาล็อกแล้ว`);
+  else if (nowMs < WIN_START) console.log(`รวม 3 แบบ: งวด ${target} รอล็อกพร้อมเลขเด็ด (เริ่ม ${new Date(WIN_START + 7 * 3600e3).toISOString().slice(0, 16).replace('T', ' ')} น.)`);
   else {
     const v = C.all3Lucky([num(p), num(p.perf), num(p.combo)]);
     const set = v.set.map(n => pad(n)), set3 = v.set3.map(n => pad(n, 3));
     if (set.length !== 20 || new Set(set).size !== 20) throw new Error('รวม 3 แบบ: ชุดเลข 2 ตัวไม่ครบ 20 ตัว');
-    p.all3 = { set, ...(set3.length === 20 ? { set3 } : {}), c3: v.c3, c2: v.c2, t3: v.t3, t2: v.t2, at: new Date(nowMs).toISOString(), base: latest };
+    p.all3 = { ...lockInfo(), set, ...(set3.length === 20 ? { set3 } : {}), c3: v.c3, c2: v.c2, t3: v.t3, t2: v.t2, at: new Date(nowMs).toISOString(), base: latest };
     pk2.all3Since = pk2.all3Since || target;
     pk2.spreadSince = pk2.spreadSince || target;
     writeFileSync(PICKS, JSON.stringify(pk2, null, 1) + '\n');
